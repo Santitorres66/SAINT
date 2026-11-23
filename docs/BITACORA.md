@@ -103,6 +103,8 @@ Lo más nuevo arriba.
 
 ### 2026-11-23 — Producción: planilla de pedidos para un cliente (Excel)
 
+Publicado el 2026-11-23 (commit `33b2656`). Sin SQL.
+
 **Pedido:** poder bajar una planillita de pedidos para mandarle a un
 cliente. Caso real: el cliente "Vendedora Edith" es una persona que ayuda a
 vender; cuando se le mandan pedidos hay que pasarle prenda, descripción del
