@@ -7,8 +7,11 @@ import {
   labelMolde,
   categoriaDeItem,
   formatNumeroOrden,
+  labelEstado,
+  tituloOrden,
 } from "./constants";
 import { describirBordado } from "./bordado";
+import { diaDe } from "./caja";
 import type { CompraItem, OrderItem, TipoItemCompra } from "./types";
 import { saldoVenta } from "./types";
 
@@ -1012,4 +1015,219 @@ function pintarEstados(hoja: ExcelJS.Worksheet, filas: number) {
       celda.fill = { type: "pattern", pattern: "solid", fgColor: { argb: color } };
     }
   }
+}
+
+/* ------------------------- Planilla de pedidos ------------------------- */
+
+type OrdenPlanillaRow = {
+  id: string;
+  numero: number;
+  fecha: string;
+  cliente: string;
+  pedido_referencia: string;
+  estado: string;
+  es_servicio: boolean;
+  prenda: string;
+  talle: string;
+  color: string;
+  cantidad: number;
+  bordado_descripcion: string;
+  bordado_ubicacion: string;
+  bordado_tamano: string;
+  products: { nombre: string; precio: number } | { nombre: string; precio: number }[] | null;
+  ventas:
+    | { total: number; descuento: number | null }
+    | { total: number; descuento: number | null }[]
+    | null;
+};
+
+/** Para el nombre del archivo: sin acentos, espacios ni símbolos. */
+function slug(s: string) {
+  return s
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-zA-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+/**
+ * Planilla de pedidos para mandarle a un cliente (por ejemplo, a una
+ * vendedora): qué prenda, el bordado, talle, color, cantidad y al final el
+ * precio. Sale de las órdenes que se eligieron en Producción, en el orden en
+ * que se hicieron.
+ *
+ * Es para afuera: no lleva costos, ganancia ni notas internas.
+ *
+ * El precio es el de la venta cuando la orden ya se vendió (total menos
+ * descuento, lo que realmente se cobra). Si todavía no tiene venta, va el
+ * precio de lista de la prenda por la cantidad y se aclara al pie.
+ */
+export async function reportePedidos({
+  ids,
+  titulo,
+}: {
+  ids: string[];
+  titulo: string;
+}) {
+  const supabase = await createClient();
+
+  // Los ids viajan en la URL de la consulta: de a tandas para no pasarse.
+  const filas: OrdenPlanillaRow[] = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await supabase
+      .from("ordenes_produccion")
+      .select(
+        "id, numero, fecha, cliente, pedido_referencia, estado, es_servicio, prenda, talle, color, cantidad, bordado_descripcion, bordado_ubicacion, bordado_tamano, products(nombre, precio), ventas(total, descuento)",
+      )
+      .in("id", ids.slice(i, i + 100));
+    if (error) console.warn("reportes (pedidos):", error.message);
+    filas.push(...((data as unknown as OrdenPlanillaRow[]) ?? []));
+  }
+  filas.sort(
+    (a, b) => a.fecha.localeCompare(b.fecha) || a.numero - b.numero,
+  );
+
+  const detalle = filas.map((o) => {
+    const producto = uno(o.products);
+    const venta = uno(o.ventas);
+    const cantidad = n(o.cantidad) || 1;
+    let total: number | null = null;
+    let deLista = false;
+    if (venta) {
+      total = n(venta.total) - n(venta.descuento);
+    } else if (producto && n(producto.precio) > 0) {
+      total = n(producto.precio) * cantidad;
+      deLista = true;
+    }
+    return {
+      numero: formatNumeroOrden(o.numero),
+      // La fecha del pedido se elige en un formulario (medianoche UTC): se
+      // toma ese día tal cual, sin correrla a la hora argentina.
+      fecha: new Date(`${diaDe(o.fecha)}T00:00:00Z`),
+      cliente: o.cliente ?? "",
+      referencia: o.pedido_referencia ?? "",
+      estado: labelEstado(o.estado),
+      prenda: tituloOrden({
+        product_nombre: producto?.nombre,
+        prenda: o.prenda,
+        es_servicio: o.es_servicio,
+        bordado_descripcion: o.bordado_descripcion,
+      }),
+      bordado: [o.bordado_descripcion, o.bordado_ubicacion, o.bordado_tamano]
+        .map((s) => (s ?? "").trim())
+        .filter(Boolean)
+        .join(" · "),
+      talle: o.talle ?? "",
+      color: o.color ?? "",
+      cantidad,
+      unitario: total === null ? null : total / cantidad,
+      total,
+      deLista,
+    };
+  });
+
+  // Cliente y referencia solo si aportan: en la planilla de una sola
+  // vendedora, una columna con su nombre repetido es ruido.
+  const variosClientes = new Set(detalle.map((d) => d.cliente)).size > 1;
+  const hayReferencia = detalle.some((d) => d.referencia);
+
+  const columnas: Columna[] = [
+    { titulo: "N° orden", clave: "numero", ancho: 10 },
+    { titulo: "Fecha", clave: "fecha", tipo: "fecha" },
+    ...(variosClientes
+      ? [{ titulo: "Cliente", clave: "cliente", ancho: 22 }]
+      : []),
+    ...(hayReferencia
+      ? [{ titulo: "Referencia", clave: "referencia", ancho: 18 }]
+      : []),
+    { titulo: "Estado", clave: "estado", ancho: 13 },
+    { titulo: "Prenda", clave: "prenda", ancho: 30 },
+    { titulo: "Bordado", clave: "bordado", ancho: 40 },
+    { titulo: "Talle", clave: "talle", ancho: 8 },
+    { titulo: "Color", clave: "color", ancho: 13 },
+    { titulo: "Cant.", clave: "cantidad", tipo: "numero", ancho: 7, total: true },
+    { titulo: "Precio unit.", clave: "unitario", tipo: "pesos" },
+    { titulo: "Total", clave: "total", tipo: "pesos", total: true },
+  ];
+
+  const libro = nuevoLibro();
+  const hoja = libro.addWorksheet("Pedidos", {
+    pageSetup: { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+  });
+  hoja.columns = columnas.map((c) => ({
+    key: c.clave,
+    width: c.ancho ?? (c.tipo === "fecha" ? 12 : 14),
+    style:
+      c.tipo === "pesos"
+        ? { numFmt: FORMATO_PESOS }
+        : c.tipo === "fecha"
+          ? { numFmt: FORMATO_FECHA }
+          : {},
+  }));
+
+  // Encabezado de la planilla: de quién es y qué incluye.
+  hoja.addRow(["SAINT · Pedidos"]).font = { bold: true, size: 16 };
+  if (titulo) hoja.addRow([titulo]).font = { size: 12 };
+  const hoy = new Date().toLocaleDateString("es-AR", {
+    timeZone: "America/Argentina/Buenos_Aires",
+  });
+  hoja.addRow([
+    `Generado el ${hoy} · ${detalle.length} ${detalle.length === 1 ? "pedido" : "pedidos"}`,
+  ]).font = { color: { argb: "FF737373" } };
+  hoja.addRow([]);
+
+  const filaTitulos = hoja.addRow(columnas.map((c) => c.titulo));
+  filaTitulos.font = { bold: true, color: { argb: "FFFFFFFF" } };
+  filaTitulos.fill = {
+    type: "pattern",
+    pattern: "solid",
+    fgColor: { argb: "FF171717" },
+  };
+  filaTitulos.alignment = { vertical: "middle", wrapText: true };
+  filaTitulos.height = 24;
+  const primera = filaTitulos.number + 1;
+
+  for (const d of detalle) {
+    const fila = hoja.addRow(d);
+    fila.alignment = { vertical: "top", wrapText: true };
+    if (d.deLista) {
+      for (const clave of ["unitario", "total"]) {
+        fila.getCell(clave).font = { italic: true, color: { argb: "FF737373" } };
+      }
+    }
+  }
+  const ultima = hoja.lastRow?.number ?? primera - 1;
+
+  const filaTotal = hoja.addRow({});
+  filaTotal.font = { bold: true };
+  filaTotal.border = { top: { style: "thin" } };
+  filaTotal.getCell(1).value = "TOTAL";
+  columnas.forEach((c, i) => {
+    if (!c.total) return;
+    const letra = hoja.getColumn(i + 1).letter;
+    const suma = detalle.reduce((a, f) => a + n(f[c.clave as keyof typeof f]), 0);
+    filaTotal.getCell(i + 1).value = {
+      formula: detalle.length ? `SUM(${letra}${primera}:${letra}${ultima})` : "0",
+      result: suma,
+    };
+  });
+
+  const notas: string[] = [];
+  if (detalle.some((d) => d.deLista)) {
+    notas.push(
+      "Los precios en gris son de lista: el pedido todavía no tiene la venta cargada.",
+    );
+  }
+  if (detalle.some((d) => d.total === null)) {
+    notas.push("Los pedidos sin precio todavía no están cotizados.");
+  }
+  if (notas.length) hoja.addRow([]);
+  for (const nota of notas) {
+    hoja.addRow([nota]).font = { italic: true, color: { argb: "FF737373" } };
+  }
+
+  const clientes = [...new Set(detalle.map((d) => d.cliente).filter(Boolean))];
+  const archivo = slug(clientes.length === 1 ? clientes[0] : "pedidos");
+
+  return { libro, archivo };
 }

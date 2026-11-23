@@ -33,7 +33,7 @@ TypeScript + Tailwind + Supabase.
 |---|---|
 | Tablero | KPIs, facturado vs cobrado por mes, gastos por mes, rentabilidad, qué se vendió por rubro, stock bajo por variante, filtros por período y cliente, reportes Excel |
 | Productos | Jerarquía categoría → familia → tipo (molde), tela, stock por talle+color, corrección de stock con motivo, precio por grupo, chequeo de duplicados |
-| Producción | Kanban + vista tabla, filtros (estado, cliente, prioridad, prenda, talle, servicio, matriz), matrices, órdenes de servicio, **pedidos sin stock** |
+| Producción | Kanban + vista tabla, filtros (estado, cliente, prioridad, prenda, talle, servicio, matriz), matrices, órdenes de servicio, **pedidos sin stock**, **planilla de pedidos en Excel** para un cliente |
 | Mermas | Órdenes perdidas: motivo, etapa, rehacer, cerrar con resolución |
 | Ventas | Manuales + web, filtros por canal/rubro/cliente con estado de cuenta, confirmar transferencias |
 | Cobranzas | Todo lo cobrado + cuenta corriente por cliente, recordatorio por WhatsApp |
@@ -100,6 +100,54 @@ Scripts de una sola vez / diagnóstico (no son migraciones):
 ## Historial
 
 Lo más nuevo arriba.
+
+### 2026-11-23 — Producción: planilla de pedidos para un cliente (Excel)
+
+**Pedido:** poder bajar una planillita de pedidos para mandarle a un
+cliente. Caso real: el cliente "Vendedora Edith" es una persona que ayuda a
+vender; cuando se le mandan pedidos hay que pasarle prenda, descripción del
+bordado, talle, color y al final el precio. Antes de bajarla, poder filtrar
+(ej.: cliente Vendedora Edith + pedidos entregados).
+
+**Cómo quedó:**
+
+- En **Producción**, al lado del contador de órdenes, botón **"↓ Planilla de
+  pedidos"**. Toma los filtros de la pantalla (cliente, prenda, talle,
+  prioridad, prendas/servicios, matriz, búsqueda) y abre un panel donde:
+  - se ven el cliente y los filtros que se van a aplicar (si no hay cliente
+    elegido, avisa cómo elegirlo);
+  - se eligen los **estados con casillas** (Pendiente … Cobrado, con cuántos
+    pedidos hay de cada uno). Arrancan marcados los del filtro de estado de la
+    pantalla, o todos si no hay;
+  - opcional, **fecha del pedido** desde / hasta;
+  - muestra cuántos pedidos y unidades van, y **Descargar Excel**.
+- El Excel (`SAINT_<cliente>_<fecha>.xlsx`, hoja "Pedidos") lleva arriba
+  "SAINT · Pedidos", el cliente/estados/período y la fecha de generación, y
+  una fila por orden: N° orden, fecha, estado, prenda, bordado (descripción ·
+  ubicación · tamaño), talle, color, cantidad, **precio unitario y total**, con
+  fila de TOTAL (cantidad y plata). Cliente y Referencia aparecen como
+  columnas solo si hay más de un cliente o alguna orden tiene referencia.
+  Ordenado por fecha y número. Apaisado y ajustado al ancho para imprimir.
+
+**Decisiones:**
+
+- **Precio:** si la orden ya tiene venta, el de la venta (total − descuento,
+  lo que realmente se cobra). Si no, el **precio de lista** de la prenda ×
+  cantidad, en gris cursiva y con nota al pie. Un servicio sin prenda ni venta
+  queda sin precio ("todavía no están cotizados"). El precio lo calcula el
+  servidor desde la base, no lo manda el navegador.
+- Es una planilla **para afuera**: no lleva costos, ganancia, observaciones ni
+  nada interno.
+- Estados con casillas y no el filtro de la pantalla tal cual: el filtro de
+  la pantalla es por columna ("Entregado / Vendido" juntos) y "pedidos
+  entregados" puede querer decir también los ya cobrados.
+- El navegador manda los ids de las órdenes elegidas por **POST** (con muchas
+  órdenes no entran en una URL) a `/admin/reportes/pedidos`, que verifica la
+  sesión, valida que sean UUID y busca de a 100.
+
+**Archivos:** `src/components/admin/DescargarPedidos.tsx` (nuevo),
+`src/app/admin/reportes/pedidos/route.ts` (nuevo), `src/lib/reportes.ts`
+(`reportePedidos`), `src/components/admin/ProduccionBoard.tsx`. Sin SQL.
 
 ### 2026-11-09 — Compras: quién pone la plata y cuotas · nueva sección Caja
 

@@ -35,6 +35,7 @@ import {
 import { saldarVentaSinSaldo } from "@/app/admin/gestion-actions";
 import ProduccionTabla from "./ProduccionTabla";
 import Buscador from "./Buscador";
+import DescargarPedidos from "./DescargarPedidos";
 
 /** Las vistas del modulo. El tablero muestra el avance; la tabla, el volumen. */
 type Vista = "tablero" | "tabla";
@@ -594,12 +595,11 @@ export default function ProduccionBoard({
     setFTalle("");
   }
 
-  const filtradas = local.filter((o) => {
+  // Todos los filtros menos el de estado: la planilla de pedidos elige los
+  // estados por su cuenta.
+  const filtradasSinEstado = local.filter((o) => {
     if (matrizFiltro && o.matriz_id !== matrizFiltro) return false;
     if (fCliente && o.cliente !== fCliente) return false;
-    // El filtro de estado es por columna, no por estado suelto: "Entregado /
-    // Vendido" son una sola cosa para quien mira el tablero.
-    if (fColumna && columnaDeEstado(o.estado).id !== fColumna) return false;
     if (fPrioridad && o.prioridad !== fPrioridad) return false;
     if (fTipo === "servicio" && !o.es_servicio) return false;
     if (fTipo === "prenda" && o.es_servicio) return false;
@@ -620,6 +620,28 @@ export default function ProduccionBoard({
       .toLowerCase()
       .includes(t);
   });
+
+  // El filtro de estado es por columna, no por estado suelto: "Entregado /
+  // Vendido" son una sola cosa para quien mira el tablero.
+  const filtradas = fColumna
+    ? filtradasSinEstado.filter(
+        (o) => columnaDeEstado(o.estado).id === fColumna,
+      )
+    : filtradasSinEstado;
+
+  // Lo que se muestra en la planilla como "filtrado por…" (el cliente va
+  // aparte y los estados se eligen en el panel).
+  const filtrosPlanilla = [
+    busqueda && `Búsqueda: “${busqueda}”`,
+    fPrenda && `Prenda: ${fPrenda}`,
+    fTalle && `Talle: ${fTalle}`,
+    fPrioridad &&
+      `Prioridad: ${PRIORIDADES_PRODUCCION.find((p) => p.value === fPrioridad)?.label ?? fPrioridad}`,
+    fTipo === "prenda" && "Solo prendas",
+    fTipo === "servicio" && "Solo servicios",
+    matrizFiltro &&
+      `Matriz: ${matricesUsadas.find(([id]) => id === matrizFiltro)?.[1] ?? ""}`,
+  ].filter((f): f is string => Boolean(f));
 
   // Medimos el tablero para saber cuánto tiene que "durar" la barra de arriba.
   // Se remide cuando cambian las tarjetas visibles y cuando cambia la ventana.
@@ -660,12 +682,23 @@ export default function ProduccionBoard({
             </button>
           ))}
         </div>
-        <p className="text-xs text-neutral-400">
-          {filtradas.length}
-          {filtradas.length === local.length
-            ? " órdenes"
-            : ` de ${local.length} órdenes`}
-        </p>
+        <div className="flex items-center gap-3">
+          <p className="text-xs text-neutral-400">
+            {filtradas.length}
+            {filtradas.length === local.length
+              ? " órdenes"
+              : ` de ${local.length} órdenes`}
+          </p>
+          <DescargarPedidos
+            ordenes={filtradasSinEstado}
+            estadosIniciales={
+              COLUMNAS_PRODUCCION.find((c) => c.id === fColumna)?.estados ??
+              []
+            }
+            filtros={filtrosPlanilla}
+            cliente={fCliente}
+          />
+        </div>
       </div>
 
       {/* Filtros */}
