@@ -238,7 +238,9 @@ export default function ProduccionTabla({
                     )}
                     {(o.stock_pendiente ?? 0) > 0 && (
                       <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-900">
-                        Sin stock (faltan {o.stock_pendiente})
+                        {o.pedido_referencia?.startsWith("WEB-")
+                          ? "Prenda sin tomar"
+                          : `Sin stock (faltan ${o.stock_pendiente})`}
                       </span>
                     )}
                   </div>
@@ -310,7 +312,9 @@ export default function ProduccionTabla({
                 )}
                 {(o.stock_pendiente ?? 0) > 0 && (
                   <span className="ml-1 font-medium text-amber-700">
-                    ⚠ Sin stock (faltan {o.stock_pendiente})
+                    {o.pedido_referencia?.startsWith("WEB-")
+                      ? "Prenda sin tomar"
+                      : `⚠ Sin stock (faltan ${o.stock_pendiente})`}
                   </span>
                 )}
               </p>

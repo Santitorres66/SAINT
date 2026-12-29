@@ -4,6 +4,12 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { BUCKET_PRODUCCION } from "@/lib/produccion";
+import {
+  asignarStockPendiente,
+  descontarStock,
+  stockVariante,
+  sumarStock,
+} from "@/lib/stock";
 import type {
   MatrizInput,
   ActionResult,
@@ -66,64 +72,6 @@ async function requireUser() {
     data: { user },
   } = await supabase.auth.getUser();
   return { supabase, user };
-}
-
-type Supabase = Awaited<ReturnType<typeof createClient>>;
-
-/** Stock actual de una variante (talle + color). Si no existe, es 0. */
-async function stockVariante(
-  supabase: Supabase,
-  productId: string,
-  talle: string | null,
-  color: string | null,
-): Promise<number> {
-  const { data } = await supabase
-    .from("product_variantes")
-    .select("stock")
-    .eq("product_id", productId)
-    .eq("talle", talle || "")
-    .eq("color", color || "")
-    .maybeSingle();
-  return data?.stock ?? 0;
-}
-
-/**
- * Descuenta lo que le falta a una orden tomada sin stock, con lo que haya
- * ahora en la variante. Devuelve cuántas unidades siguen faltando.
- */
-async function asignarStockPendiente(
-  supabase: Supabase,
-  orden: {
-    id: string;
-    product_id: string | null;
-    talle: string | null;
-    color: string | null;
-    stock_pendiente?: number | null;
-  },
-): Promise<number> {
-  const pendiente = orden.stock_pendiente ?? 0;
-  if (pendiente <= 0 || !orden.product_id) return 0;
-
-  const disponible = await stockVariante(
-    supabase,
-    orden.product_id,
-    orden.talle,
-    orden.color,
-  );
-  const asignar = Math.min(disponible, pendiente);
-  if (asignar <= 0) return pendiente;
-
-  await supabase.rpc("descontar_stock_variante", {
-    p_product_id: orden.product_id,
-    p_talle: orden.talle ?? "",
-    p_color: orden.color ?? "",
-    p_cantidad: asignar,
-  });
-  await supabase
-    .from("ordenes_produccion")
-    .update({ stock_pendiente: pendiente - asignar })
-    .eq("id", orden.id);
-  return pendiente - asignar;
 }
 
 function textoVariante(talle: string | null, color: string | null) {
@@ -273,7 +221,7 @@ export async function createOrdenProduccion(
       // creando aunque todavía no se haya corrido produccion-sin-stock.sql.
       ...(faltante > 0 ? { stock_pendiente: faltante } : {}),
     })
-    .select("id")
+    .select("id, numero")
     .single();
 
   if (error || !orden)
@@ -282,12 +230,16 @@ export async function createOrdenProduccion(
   // Descontamos de la variante lo que hay; lo que falta se descuenta cuando
   // se reponga y la orden pase a producción.
   if (input.product_id && cant - faltante > 0) {
-    await supabase.rpc("descontar_stock_variante", {
-      p_product_id: input.product_id,
-      p_talle: input.talle || "",
-      p_color: input.color || "",
-      p_cantidad: cant - faltante,
-    });
+    await descontarStock(
+      supabase,
+      { ...input, cantidad: cant - faltante },
+      {
+        tipo: "orden_produccion",
+        ref: orden.id,
+        detalle: `Orden #${String(orden.numero).padStart(5, "0")}`,
+        usuario: user.email ?? "",
+      },
+    );
   }
 
   // Registro inicial en el historial
@@ -428,17 +380,24 @@ export async function deleteOrdenProduccion(id: string): Promise<ActionResult> {
     .eq("id", id);
   if (error) return { error: `No se pudo eliminar: ${error.message}` };
 
-  // Devolvemos a la variante lo que la orden había descontado (si se tomó
-  // sin stock, lo pendiente nunca salió de la variante)
-  const devolver = (orden?.cantidad ?? 1) - (orden?.stock_pendiente ?? 0);
-  if (orden?.product_id && devolver > 0) {
-    await supabase.rpc("sumar_stock_variante", {
-      p_product_id: orden.product_id,
-      p_talle: orden.talle ?? "",
-      p_color: orden.color ?? "",
-      p_cantidad: devolver,
-    });
-  }
+  // Devolvemos a la variante lo que la orden había descontado. Lo pendiente
+  // nunca salió (tomada sin stock, o pedido de WhatsApp), y una orden perdida
+  // no devuelve nada: la prenda se rompió, no vuelve al depósito.
+  const devolver =
+    orden?.estado === "perdido"
+      ? 0
+      : (orden?.cantidad ?? 1) - (orden?.stock_pendiente ?? 0);
+  if (orden?.product_id && devolver > 0)
+    await sumarStock(
+      supabase,
+      { ...orden, cantidad: devolver },
+      {
+        tipo: "orden_produccion",
+        ref: orden.id,
+        detalle: `Orden #${String(orden.numero).padStart(5, "0")} eliminada`,
+        usuario: user.email ?? "",
+      },
+    );
 
   revalidarProduccion();
   return { ok: true };
@@ -508,7 +467,7 @@ export async function cambiarEstadoProduccion(
   // si ya se repuso, se descuenta ahora lo que faltaba.
   const trabajando: string[] = ["en_produccion", "fabricado", "entregado"];
   if (trabajando.includes(nuevoEstado) && (orden.stock_pendiente ?? 0) > 0) {
-    const faltan = await asignarStockPendiente(supabase, orden);
+    const faltan = await asignarStockPendiente(supabase, orden, user.email ?? "");
     if (faltan > 0) {
       revalidarProduccion();
       return {
@@ -672,19 +631,22 @@ export async function rehacerOrden(id: string): Promise<ActionResult> {
       origen_merma_id: o.id,
       ...(faltante > 0 ? { stock_pendiente: faltante } : {}),
     })
-    .select("id")
+    .select("id, numero")
     .single();
   if (error || !nueva)
     return { error: `No se pudo crear la orden nueva: ${error?.message}` };
 
-  if (o.product_id && cant - faltante > 0) {
-    await supabase.rpc("descontar_stock_variante", {
-      p_product_id: o.product_id,
-      p_talle: o.talle || "",
-      p_color: o.color || "",
-      p_cantidad: cant - faltante,
-    });
-  }
+  if (o.product_id && cant - faltante > 0)
+    await descontarStock(
+      supabase,
+      { ...o, cantidad: cant - faltante },
+      {
+        tipo: "orden_produccion",
+        ref: nueva.id,
+        detalle: `Orden #${String(nueva.numero).padStart(5, "0")} (rehecha)`,
+        usuario: user.email ?? "",
+      },
+    );
 
   await supabase.from("produccion_historial").insert({
     orden_id: nueva.id,

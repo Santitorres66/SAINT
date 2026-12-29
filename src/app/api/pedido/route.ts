@@ -19,7 +19,11 @@ export const runtime = "nodejs";
  * cuestan mucho más de lo que el cliente imagina, y eso se conversa antes.
  * El tablero es la bandeja de entrada; lo que no se pueda, se descarta ahí.
  *
- * Nada de esto toca el stock ni cobra: no hay plata de por medio todavía.
+ * Nada de esto toca el stock ni cobra: no hay plata de por medio todavía, y
+ * cualquiera puede mandar un pedido (si reservara la prenda, alguien podría
+ * vaciar la tienda a pedidos falsos). Por eso la orden entra con toda la
+ * prenda en `stock_pendiente`: se descuenta recién cuando pasa a producción o
+ * se vende, y si se descarta, borrarla no devuelve nada que no haya salido.
  *
  * Regla de oro: el mensaje de WhatsApp SIEMPRE se devuelve, aunque falle la
  * base. Perder el pedido porque no se pudo escribir una fila sería el peor
@@ -138,6 +142,7 @@ export async function POST(request: Request) {
       talle: i.talle ?? "",
       color: i.color ?? "",
       cantidad: i.cantidad,
+      stock_pendiente: i.cantidad,
       bordado_descripcion: i.bordado?.motivo ?? "",
       bordado_ubicacion: i.bordado?.ubicacion ?? "",
       bordado_tamano: i.bordado?.tamano ?? "",

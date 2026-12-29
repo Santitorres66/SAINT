@@ -76,15 +76,25 @@ se corrió. Confirmado contra la base solo donde lo dice.
 | `produccion-perdido.sql` | Estado Perdido + Mermas | publicado 2026-10-24 |
 | `produccion-sin-stock.sql` | Tomar pedidos sin stock | **confirmado** 2026-10-27 (lo corrió el usuario) |
 | `caja-socios.sql` | Socios, pagos de compras y Caja | **confirmado** 2026-11-09 (lo corrió el usuario) |
+| `stock-movimientos.sql` | Libro de movimientos de stock (trigger) + pedidos WEB- con prenda pendiente | corrido (2026-12-29): control 0 descuadres, apertura 94 variantes = 211 u. |
 
 Scripts de una sola vez / diagnóstico (no son migraciones):
 `carga-compras-historicas.sql`, `unificar-productos.sql`,
-`unificar-duplicados-auto.sql`, `diagnostico-stock.sql`.
+`unificar-duplicados-auto.sql`, `diagnostico-stock.sql`,
+`conciliacion-stock.sql`.
 
 > Si algún "corrido" resulta no estarlo, el síntoma suele ser un error de
 > columna inexistente al guardar. Todos se pueden correr más de una vez.
 
 ### Pendientes / ideas abiertas
+
+- **Stock (conteo físico 2026-12-28):** remeras básicas y oversize ya
+  coinciden. Falta corregir: Musculosa Negro M (sistema 5, contado 4) y
+  Blanco L (sistema 1, contado 2); confirmar Remera Crop Top (6 en sistema,
+  no contada), Oversize Heavyweight Crudo XL (1) y Oversize Estándar Negro
+  Washed M (1). Gorras: contar y corregir con la lista de
+  `conciliacion-stock.sql`.
+- Publicar el libro de movimientos (el SQL ya se corrió el 2026-12-29).
 
 - Cargar credenciales de Talo en Vercel (probar primero con `TALO_SANDBOX=1`).
 - Caja recién estrenada (2026-11-09): registrar las cuotas ya pagadas de la
@@ -100,6 +110,141 @@ Scripts de una sola vez / diagnóstico (no son migraciones):
 ## Historial
 
 Lo más nuevo arriba.
+
+### 2026-12-28 — Stock con libro de movimientos: se cierran los agujeros
+
+**Pedido:** después de la conciliación (entrada de abajo), corregir el
+sistema para que el stock no se vuelva a desfasar.
+
+**Cómo quedó:**
+
+- **Libro `stock_movimientos`** (`supabase/stock-movimientos.sql`). Un
+  trigger en `product_variantes` registra *todo* cambio de stock, venga de
+  donde venga (funciones, ficha del producto, SQL a mano), con tipo, id de
+  la compra/venta/orden, detalle y usuario. Arranca con una fila
+  `apertura` por variante con el stock de ese momento: desde ahí, stock de
+  una variante = suma de sus movimientos.
+- **Faltante visible:** `descontar_stock_variante` sigue sin bajar de 0,
+  pero lo que no pudo sacar queda en el movimiento como `faltante` (y lo
+  devuelve). Antes esas salidas se perdían en silencio (causa de la compra
+  del 25/09).
+- **Compras y ventas editadas o borradas** mueven solo la diferencia
+  (`aplicarDiferencia` en `src/lib/stock.ts`), no "devolver todo y volver a
+  sumar". Borrar primero borra y después revierte.
+- **Pedidos de WhatsApp** (`/api/pedido`) entran con
+  `stock_pendiente = cantidad`: la prenda se toma al pasar a producción o al
+  venderse, y borrar la orden no devuelve nada. No reservan al entrar a
+  propósito (el endpoint es público: pedidos falsos vaciarían la tienda). El
+  SQL marca así los pedidos WEB- abiertos que ya existían. En el tablero se
+  ven como "Pedido web: la prenda se toma al pasarla a producción", no como
+  "Sin stock".
+- **Venta que cierra una orden** con prenda pendiente: la saca del stock en
+  ese momento (forzado; si no hay, queda como faltante).
+- **Borrar una orden Perdida** ya no devuelve la prenda.
+- **Ficha del producto:** no deja quitar un talle/color con stock (salvo que
+  en el mismo guardado se corrija a 0); las correcciones se aplican antes de
+  quitar variantes. Muestra "Movimientos de stock" (últimos 50) debajo de las
+  correcciones, con el aviso de faltante.
+- **Pérdidas** quedan en el libro como `perdida`.
+- Todo el movimiento de stock del código pasa por `src/lib/stock.ts`. Si la
+  web se publica antes de correr el SQL, las llamadas reintentan con la firma
+  vieja (sin registro) en vez de fallar.
+
+**Decisiones:** el trigger y no solo las funciones, para que ningún camino
+quede sin registrar. Sin FK a `products` en el libro, para que sobreviva al
+borrado del producto. No se permite stock negativo (la web pública usa
+`stock > 0`); el faltante cumple esa función sin romper nada.
+
+**Verificación:** `tsc` y `next lint` limpios. El SQL **no se probó contra la
+base** (la prueba en transacción con rollback fue bloqueada por permisos).
+
+**Archivos:** `supabase/stock-movimientos.sql` (nuevo), `src/lib/stock.ts`
+(nuevo), `src/app/admin/gestion-actions.ts`, `produccion-actions.ts`,
+`actions.ts`, `src/app/api/pedido/route.ts`, `src/lib/confirmar-orden.ts`,
+`src/lib/products.ts`, `src/lib/types.ts`, `ProductForm.tsx`,
+`editar/[id]/page.tsx`, `ProduccionBoard.tsx`, `ProduccionTabla.tsx`,
+`produccion/[id]/page.tsx`.
+
+**SQL a correr:** `stock-movimientos.sql`, **antes** de publicar.
+
+### 2026-12-28 — Conciliación de stock: dónde están las diferencias
+
+Solo análisis: no se tocó la base ni el código de la web. Nada que publicar.
+
+**Pedido:** hay mucha diferencia de stock; entrar a Supabase, conciliar y
+ver dónde están las diferencias grandes.
+
+**Cómo se hizo:** no existe un libro de movimientos, así que se reconstruyó
+por variante: último conteo (corrección manual) o 0, + compras, − órdenes de
+producción creadas después, contra el stock de hoy. Quedó en
+`supabase/conciliacion-stock.sql` (solo lectura, se puede volver a correr).
+
+**Resultado (2026-12-28):** stock total 211; 44 de 135 variantes no cierran;
+sobran **67** unidades en neto (+68 / −1).
+
+| Origen | Variantes | Unidades |
+|---|---|---|
+| Compra del 25/09 19:04 (id `a2e3354f…`, 26 líneas, gorras/pilusos/sombreros) | 12 | +22 |
+| Stock que apareció sin ninguna compra (carga inicial en la ficha) | 13 | +21 |
+| Salieron prendas sin compra registrada (hoy en 0, no infla) | 11 | +11 |
+| Otros (mismo mecanismo del tope en 0, chicos) | 8 | +13 |
+
+Las más grandes: Gorra Vintage Beige +5, Remera Oversize Heavyweight M
+Negro +6, Gorra Vintage Kaki +4, Buzo Oversize M Negro +4, Gorra Vintage
+Gris Claro +3, Gorra Baseball Bordo +3.
+
+**Por qué pasa (mecanismos encontrados en el código):**
+
+1. `descontar_stock_variante` nunca baja de 0. Si sale una prenda con la
+   variante en 0, esa salida no queda en ningún lado. Cuando después se
+   arregla la compra que no había sumado, entra completa y el stock queda
+   inflado exactamente por las salidas perdidas (Beige: 5 órdenes en el
+   medio → +5; Gris Claro → +3).
+2. Doble arreglo de la misma compra: se corrigió a mano (ej. Piluso Bordo
+   0→2, Baseball Bordo 0→3 "se compraron 3 en el pedido de septiembre") y
+   además se editó la compra, que volvió a sumar.
+3. Editar una compra revierte todo y vuelve a sumar; el revertir también
+   topa en 0, así que si ya se vendió parte, la edición infla.
+4. Pedidos de WhatsApp (`/api/pedido`, referencia `WEB-xxxx`) crean la orden
+   sin descontar, pero al borrarla `deleteOrdenProduccion` devuelve la
+   cantidad (stock de la nada) y si se vende la venta va con
+   `afecta_stock=false` (la prenda nunca sale). Hoy hay 1 así, vendida.
+5. Borrar una orden en estado Perdido también devuelve la prenda perdida.
+6. Se borraron 8 órdenes (#5, 11, 12, 14, 22, 99, 120, 138); el historial se
+   borra en cascada, así que no queda rastro de qué devolvieron.
+7. El stock inicial de la ficha, borrar un talle/color de la ficha y
+   "Registrar pérdida" mueven stock sin dejar registro.
+
+**Pendiente (a decidir con el usuario):** contar físicamente las variantes
+de la lista y corregirlas desde Productos; y en el código, que el stock se
+pueda seguir (libro de movimientos), que editar compras aplique solo la
+diferencia, y arreglar los puntos 4 y 5.
+
+### 2026-12-04 — Marketing: historia de IG para remera lavada + musculosa
+
+Fuera del repo (carpeta `SAINT_REEL_VENTA/`). Sin SQL, nada que publicar.
+
+**Pedido:** un videíto para subir a historias de Instagram promocionando la
+musculosa y una remera, con las fotos/videos de `MARKETING/Nueva carpeta`
+(6 videos .MOV 4K HDR + 6 fotos HEIC).
+
+**Cómo quedó:** `SAINT_REEL_VENTA/HISTORIA_REMERA_MUSCULOSA/`
+`SAINT_Historia_Remera_Musculosa.mp4` (15 s, 1080×1920, música original 120 BPM)
+y `_sin_musica.mp4` para ponerle un audio de IG. Estructura: máquina bordando
+("RECIÉN SALIDAS de la máquina") → detalle del bordado en tarjeta → REMERA
+"efecto lavado" (3 clips) → MUSCULOSA "negra" (2 clips + foto) → cierre con
+dos polaroids, "¿Cuál te llevás?", "PEDILAS POR DM" y logo. Sin precio.
+
+**Decisiones:** estilo stickers (Lilita con contorno, carteles amarillos,
+destellos) porque es el que le gustó en los Reels. Textos dentro de la zona
+segura de historias (ni arriba del todo ni sobre la barra de respuesta). El
+título va arriba o abajo según el plano para no tapar el bordado. Se evitaron
+los tramos de clip con manchas oscuras en la tela.
+
+**Archivos:** `generador/historia_remeras.py` (video; los clips ya
+convertidos a SDR 1080×1920 están en `HISTORIA_REMERA_MUSCULOSA/clips`, las
+fotos a JPG en `/fotos`), `generador/musica_historia.py`. Se instaló
+`pillow-heif` para leer las HEIC.
 
 ### 2026-11-23 — Producción: planilla de pedidos para un cliente (Excel)
 

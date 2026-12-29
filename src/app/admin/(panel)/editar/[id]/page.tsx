@@ -5,6 +5,7 @@ import {
   getProductById,
   getProductVariantes,
   getCorreccionesStock,
+  getMovimientosStock,
 } from "@/lib/products";
 import { createClient } from "@/lib/supabase/server";
 import type { Product } from "@/lib/types";
@@ -32,9 +33,10 @@ export default async function EditarProductoPage({
   const product = (data as Product) ?? (await getProductById(id));
   if (!product) notFound();
 
-  const [variantes, correcciones] = await Promise.all([
+  const [variantes, correcciones, movimientos] = await Promise.all([
     getProductVariantes(id),
     getCorreccionesStock(id),
+    getMovimientosStock(id),
   ]);
 
   return (
@@ -54,6 +56,7 @@ export default async function EditarProductoPage({
         initial={product}
         variantesIniciales={variantes}
         correccionesPrevias={correcciones}
+        movimientos={movimientos}
       />
     </div>
   );

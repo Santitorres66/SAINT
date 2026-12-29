@@ -11,6 +11,7 @@ import type {
   ProductVariante,
   VarianteInput,
   StockCorreccion,
+  StockMovimiento,
 } from "@/lib/types";
 import {
   CATEGORIAS,
@@ -36,6 +37,18 @@ function formatFechaHora(iso: string) {
   }).format(new Date(iso));
 }
 
+/** Cómo se lee cada `tipo` del libro de movimientos. */
+const TIPOS_MOVIMIENTO: Record<string, string> = {
+  apertura: "Stock inicial del registro",
+  compra: "Compra",
+  venta: "Venta",
+  orden_produccion: "Orden de producción",
+  orden_web: "Venta web",
+  perdida: "Pérdida",
+  correccion: "Corrección",
+  ficha: "Cambio en la ficha",
+};
+
 /**
  * Formulario para CREAR o EDITAR un producto.
  * Pensado para uso no técnico: campos con textos guía, validaciones amables
@@ -49,6 +62,7 @@ export default function ProductForm({
   initial,
   variantesIniciales,
   correccionesPrevias = [],
+  movimientos = [],
 }: {
   /** Si viene, el formulario está en modo edición. */
   initial?: Product;
@@ -56,6 +70,8 @@ export default function ProductForm({
   variantesIniciales?: ProductVariante[];
   /** Historial de correcciones manuales de este producto. */
   correccionesPrevias?: StockCorreccion[];
+  /** Libro de movimientos de stock de este producto (más nuevo primero). */
+  movimientos?: StockMovimiento[];
 }) {
   const router = useRouter();
   const esEdicion = Boolean(initial);
@@ -773,6 +789,61 @@ export default function ProductForm({
                       </span>
                     </div>
                     <p className="mt-0.5 text-xs text-neutral-500">{c.motivo}</p>
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
+        )}
+
+        {esEdicion && movimientos.length > 0 && (
+          <details className="border-t border-neutral-100 pt-3">
+            <summary className="cursor-pointer text-sm font-medium text-neutral-600">
+              Movimientos de stock ({movimientos.length}
+              {movimientos.length >= 50 ? ", los últimos" : ""})
+            </summary>
+            <ul className="mt-3 space-y-2">
+              {movimientos.map((m) => {
+                const et =
+                  [m.talle, m.color].filter(Boolean).join(" · ") || "General";
+                return (
+                  <li
+                    key={m.id}
+                    className="rounded-lg bg-neutral-50 px-4 py-2 text-sm"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-neutral-700">
+                        <span className="font-medium">
+                          {TIPOS_MOVIMIENTO[m.tipo] ?? m.tipo}
+                        </span>{" "}
+                        · {et}:{" "}
+                        <span
+                          className={
+                            m.cantidad > 0
+                              ? "text-emerald-700"
+                              : m.cantidad < 0
+                                ? "text-red-600"
+                                : "text-neutral-500"
+                          }
+                        >
+                          {m.cantidad > 0 ? `+${m.cantidad}` : m.cantidad}
+                        </span>{" "}
+                        ({m.stock_anterior} → {m.stock_nuevo})
+                      </span>
+                      <span className="text-xs text-neutral-400">
+                        {formatFechaHora(m.created_at)}
+                        {m.usuario ? ` · ${m.usuario}` : ""}
+                      </span>
+                    </div>
+                    {m.detalle && (
+                      <p className="mt-0.5 text-xs text-neutral-500">{m.detalle}</p>
+                    )}
+                    {m.faltante > 0 && (
+                      <p className="mt-0.5 text-xs font-medium text-amber-700">
+                        ⚠ Se quisieron sacar {m.faltante} más de los que había:
+                        el stock del sistema no coincidía con el depósito.
+                      </p>
+                    )}
                   </li>
                 );
               })}

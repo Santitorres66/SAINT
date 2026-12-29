@@ -9,6 +9,7 @@ import type {
   VarianteInput,
   CorreccionInput,
 } from "@/lib/types";
+import { descontarStock } from "@/lib/stock";
 
 /**
  * Server Actions del panel admin: crear, editar, borrar y activar/desactivar.
@@ -216,6 +217,40 @@ export async function updateProduct(
       return { error: errorDuplicado(input.nombre.trim(), repetido) };
   }
 
+  /* --- Qué combinaciones existen y cuáles se quitan --- */
+  const { data: actuales } = await supabase
+    .from("product_variantes")
+    .select("id, talle, color, stock")
+    .eq("product_id", id);
+  const filas =
+    (actuales as { id: string; talle: string; color: string; stock: number }[]) ??
+    [];
+
+  const clave = (t: string, c: string) => `${t}|||${c}`;
+  const deseadas = new Set(variantes.map((v) => clave(v.talle, v.color)));
+  const existentes = new Map(filas.map((v) => [clave(v.talle, v.color), v.id]));
+
+  // Combinaciones que se quitaron del producto (ya no se ofrece ese talle/color)
+  const quitadas = filas.filter((v) => !deseadas.has(clave(v.talle, v.color)));
+
+  // Una combinación con stock no se puede quitar: esas prendas desaparecerían
+  // sin explicación. Se puede si en este mismo guardado se corrige a 0.
+  const corregido = new Map(
+    correcciones.map((c) => [clave(c.talle, c.color), c.stock_nuevo]),
+  );
+  const conStock = quitadas.filter(
+    (v) => (corregido.get(clave(v.talle, v.color)) ?? v.stock) > 0,
+  );
+  if (conStock.length)
+    return {
+      error: `No se puede quitar ${conStock
+        .map(
+          (v) =>
+            `${[v.talle, v.color].filter(Boolean).join(" ") || "la variante general"} (tiene ${v.stock})`,
+        )
+        .join(", ")}: todavía hay stock. Corregilo a 0 con su motivo y después quitalo.`,
+    };
+
   // `stock` no se toca: lo recalcula solo el trigger de product_variantes.
   const { error } = await supabase
     .from("products")
@@ -237,41 +272,8 @@ export async function updateProduct(
 
   if (error) return { error: `No se pudo guardar: ${error.message}` };
 
-  /* --- Sincronizar qué combinaciones existen, sin tocar sus cantidades --- */
-  const { data: actuales } = await supabase
-    .from("product_variantes")
-    .select("id, talle, color")
-    .eq("product_id", id);
-
-  const clave = (t: string, c: string) => `${t}|||${c}`;
-  const deseadas = new Set(variantes.map((v) => clave(v.talle, v.color)));
-  const existentes = new Map(
-    ((actuales as { id: string; talle: string; color: string }[]) ?? []).map(
-      (v) => [clave(v.talle, v.color), v.id],
-    ),
-  );
-
-  // Combinaciones que se quitaron del producto (ya no se ofrece ese talle/color)
-  const aBorrar = [...existentes.entries()]
-    .filter(([k]) => !deseadas.has(k))
-    .map(([, vId]) => vId);
-  if (aBorrar.length)
-    await supabase.from("product_variantes").delete().in("id", aBorrar);
-
-  // Combinaciones nuevas: se crean con el stock que se cargó en el formulario
-  // (es carga inicial de esa variante, no una corrección).
-  const aCrear = variantes.filter((v) => !existentes.has(clave(v.talle, v.color)));
-  if (aCrear.length)
-    await supabase.from("product_variantes").insert(
-      aCrear.map((v) => ({
-        product_id: id,
-        talle: v.talle,
-        color: v.color,
-        stock: v.stock,
-      })),
-    );
-
-  /* --- Correcciones manuales, con su motivo --- */
+  /* --- Correcciones manuales, con su motivo (antes de quitar variantes, así
+     la que se corrige a 0 y se quita queda registrada en el libro) --- */
   for (const c of correcciones) {
     const { error: cErr } = await supabase.rpc("corregir_stock_variante", {
       p_product_id: id,
@@ -284,6 +286,29 @@ export async function updateProduct(
     if (cErr)
       return { error: `No se pudo corregir el stock: ${cErr.message}` };
   }
+
+  if (quitadas.length)
+    await supabase
+      .from("product_variantes")
+      .delete()
+      .in(
+        "id",
+        quitadas.map((v) => v.id),
+      );
+
+  // Combinaciones nuevas: se crean con el stock que se cargó en el formulario
+  // (es carga inicial de esa variante, no una corrección; queda en el libro
+  // de movimientos como "ficha").
+  const aCrear = variantes.filter((v) => !existentes.has(clave(v.talle, v.color)));
+  if (aCrear.length)
+    await supabase.from("product_variantes").insert(
+      aCrear.map((v) => ({
+        product_id: id,
+        talle: v.talle,
+        color: v.color,
+        stock: v.stock,
+      })),
+    );
 
   revalidarPublico(id);
   redirect("/admin/productos");
@@ -316,13 +341,19 @@ export async function registrarPerdida(
   if (!cantidad || cantidad <= 0)
     return { error: "Indicá una cantidad válida." };
 
-  const { error } = await supabase.rpc("descontar_stock_variante", {
-    p_product_id: productId,
-    p_talle: talle || "",
-    p_color: color || "",
-    p_cantidad: cantidad,
-  });
-  if (error) return { error: `No se pudo registrar: ${error.message}` };
+  try {
+    await descontarStock(
+      supabase,
+      { product_id: productId, talle, color, cantidad },
+      {
+        tipo: "perdida",
+        detalle: "Pérdida (rotura, robo o defecto)",
+        usuario: user.email ?? "",
+      },
+    );
+  } catch (e) {
+    return { error: `No se pudo registrar: ${(e as Error).message}` };
+  }
 
   revalidarPublico(productId);
   return { ok: true };

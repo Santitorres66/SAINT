@@ -1,5 +1,10 @@
 import { createClient } from "@/lib/supabase/server";
-import type { Product, ProductVariante, StockCorreccion } from "./types";
+import type {
+  Product,
+  ProductVariante,
+  StockCorreccion,
+  StockMovimiento,
+} from "./types";
 import { ordenarTalles } from "./constants";
 
 /**
@@ -204,6 +209,26 @@ export async function getCorreccionesStock(
     return [];
   }
   return (data as StockCorreccion[]) ?? [];
+}
+
+/** Últimos movimientos de stock de un producto (más nuevo primero). */
+export async function getMovimientosStock(
+  productId: string,
+  limit = 50,
+): Promise<StockMovimiento[]> {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("stock_movimientos")
+    .select("*")
+    .eq("product_id", productId)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (error) {
+    // La tabla puede no existir todavía (falta correr stock-movimientos.sql).
+    console.warn("getMovimientosStock:", error.message);
+    return [];
+  }
+  return (data as StockMovimiento[]) ?? [];
 }
 
 /** Todas las variantes (para la vista de productos del admin). */

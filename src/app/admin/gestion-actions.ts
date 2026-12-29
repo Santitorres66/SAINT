@@ -13,6 +13,7 @@ import type {
   CuentaCaja,
 } from "@/lib/types";
 import { CONCEPTOS_CAJA, sumarMeses } from "@/lib/caja";
+import { aplicarDiferencia, asignarStockPendiente } from "@/lib/stock";
 
 /**
  * Server Actions del sistema de gestión: proveedores, compras, ventas
@@ -346,34 +347,42 @@ export async function createCompra(input: {
     );
 
   // Sumar stock y actualizar costo SOLO para ítems de mercadería
-  for (const it of input.items) {
-    if ((it.tipo ?? "mercaderia") !== "mercaderia" || !it.product_id) continue;
+  const mercaderia = itemsDeMercaderia(input.items);
+  for (const it of mercaderia) {
     await asegurarVariante(
       supabase,
-      it.product_id,
+      it.product_id as string,
       it.talle ?? "",
       it.color ?? "",
     );
-    await supabase.rpc("sumar_stock_variante", {
-      p_product_id: it.product_id,
-      p_talle: it.talle ?? "",
-      p_color: it.color ?? "",
-      p_cantidad: it.cantidad,
-    });
     await supabase
       .from("products")
       .update({ costo: it.costo_unitario })
       .eq("id", it.product_id);
   }
+  await aplicarDiferencia(supabase, [], mercaderia, 1, {
+    tipo: "compra",
+    ref: compra.id,
+    detalle: "Compra cargada",
+    usuario: user.email ?? "",
+  });
 
   revalidarGestion();
   redirect("/admin/compras");
 }
 
+/** Los ítems de una compra que mueven stock: mercadería con producto. */
+function itemsDeMercaderia(items: CompraItem[] | null | undefined) {
+  return (items ?? []).filter(
+    (it) => (it.tipo ?? "mercaderia") === "mercaderia" && it.product_id,
+  );
+}
+
 /**
- * Edita una compra ya cargada. Como la compra suma stock, primero devolvemos
- * (descontamos) lo que había sumado la versión anterior y después sumamos lo
- * de la versión nueva. El costo del producto queda con el de esta compra.
+ * Edita una compra ya cargada. El stock se mueve SOLO por la diferencia entre
+ * la versión anterior y la nueva (ver `aplicarDiferencia`): devolver todo y
+ * volver a sumar inflaba el stock cuando ya se había vendido parte. El costo
+ * del producto queda con el de esta compra.
  */
 export async function updateCompra(
   id: string,
@@ -403,17 +412,6 @@ export async function updateCompra(
     .maybeSingle();
   if (!previa) return { error: "No se encontró la compra." };
 
-  // Revertimos el stock que había sumado la compra anterior
-  for (const it of (previa.items ?? []) as CompraItem[]) {
-    if ((it.tipo ?? "mercaderia") !== "mercaderia" || !it.product_id) continue;
-    await supabase.rpc("descontar_stock_variante", {
-      p_product_id: it.product_id,
-      p_talle: it.talle ?? "",
-      p_color: it.color ?? "",
-      p_cantidad: it.cantidad,
-    });
-  }
-
   const total = input.items.reduce(
     (a, i) => a + i.cantidad * i.costo_unitario,
     0,
@@ -435,26 +433,32 @@ export async function updateCompra(
 
   if (error) return { error: `No se pudo guardar la compra: ${error.message}` };
 
-  // Sumamos el stock de los ítems nuevos (y refrescamos el costo)
-  for (const it of input.items) {
-    if ((it.tipo ?? "mercaderia") !== "mercaderia" || !it.product_id) continue;
+  // Movemos solo lo que cambió (y refrescamos el costo)
+  const mercaderia = itemsDeMercaderia(input.items);
+  for (const it of mercaderia) {
     await asegurarVariante(
       supabase,
-      it.product_id,
+      it.product_id as string,
       it.talle ?? "",
       it.color ?? "",
     );
-    await supabase.rpc("sumar_stock_variante", {
-      p_product_id: it.product_id,
-      p_talle: it.talle ?? "",
-      p_color: it.color ?? "",
-      p_cantidad: it.cantidad,
-    });
     await supabase
       .from("products")
       .update({ costo: it.costo_unitario })
       .eq("id", it.product_id);
   }
+  await aplicarDiferencia(
+    supabase,
+    itemsDeMercaderia(previa.items as CompraItem[]),
+    mercaderia,
+    1,
+    {
+      tipo: "compra",
+      ref: id,
+      detalle: "Compra editada",
+      usuario: user.email ?? "",
+    },
+  );
 
   revalidarGestion();
   redirect("/admin/compras");
@@ -471,20 +475,23 @@ export async function deleteCompra(id: string): Promise<ActionResult> {
     .eq("id", id)
     .single();
 
-  if (compra?.items) {
-    for (const it of compra.items as CompraItem[]) {
-      if ((it.tipo ?? "mercaderia") !== "mercaderia" || !it.product_id) continue;
-      await supabase.rpc("descontar_stock_variante", {
-        p_product_id: it.product_id,
-        p_talle: it.talle ?? "",
-        p_color: it.color ?? "",
-        p_cantidad: it.cantidad,
-      });
-    }
-  }
-
+  // Primero se borra y después se revierte: si el borrado fallara, el stock
+  // no tiene que haberse movido.
   const { error } = await supabase.from("compras").delete().eq("id", id);
   if (error) return { error: `No se pudo eliminar: ${error.message}` };
+
+  await aplicarDiferencia(
+    supabase,
+    itemsDeMercaderia(compra?.items as CompraItem[]),
+    [],
+    1,
+    {
+      tipo: "compra",
+      ref: id,
+      detalle: "Compra eliminada",
+      usuario: user.email ?? "",
+    },
+  );
 
   revalidarGestion();
   return { ok: true };
@@ -728,25 +735,27 @@ export async function createVentaManual(input: {
 
   if (afectaStock) {
     // Restar stock de la variante (solo ítems que referencian un producto real)
-    for (const it of input.items) {
-      if (it.product_id) {
-        await supabase.rpc("descontar_stock_variante", {
-          p_product_id: it.product_id,
-          p_talle: it.talle ?? "",
-          p_color: it.color ?? "",
-          p_cantidad: it.cantidad,
-        });
-      }
-    }
+    await aplicarDiferencia(supabase, [], input.items, -1, {
+      tipo: "venta",
+      ref: venta.id,
+      detalle: `Venta a ${input.cliente?.trim() || "cliente"}`,
+      usuario: user.email ?? "",
+    });
   }
 
   // Cerrar el circuito: la orden queda vinculada y pasa a "vendido".
   if (ordenId) {
     const { data: previa } = await supabase
       .from("ordenes_produccion")
-      .select("estado")
+      .select("*")
       .eq("id", ordenId)
       .single();
+
+    // Si la orden todavía no había tomado su prenda del stock (pedido de
+    // WhatsApp, o tomada sin stock), la venta la saca ahora: la prenda se
+    // fue. Si no había, queda en el libro como faltante en vez de perderse.
+    if (previa)
+      await asignarStockPendiente(supabase, previa, user.email ?? "", true);
 
     await supabase
       .from("ordenes_produccion")
@@ -799,22 +808,8 @@ export async function updateVentaManual(
   if (!previa) return { error: "No se encontró la venta." };
 
   // Si la venta nunca tocó el stock (vino de producción), tampoco lo tocamos
-  // ahora: ni al devolver los ítems viejos ni al descontar los nuevos.
+  // ahora. Si lo tocó, se mueve solo la diferencia entre lo viejo y lo nuevo.
   const afectaStock = previa.afecta_stock ?? true;
-
-  if (afectaStock && previa.items) {
-    // Devolvemos al stock lo que la venta anterior había descontado
-    for (const it of previa.items as OrderItem[]) {
-      if (it.product_id) {
-        await supabase.rpc("sumar_stock_variante", {
-          p_product_id: it.product_id,
-          p_talle: it.talle ?? "",
-          p_color: it.color ?? "",
-          p_cantidad: it.cantidad,
-        });
-      }
-    }
-  }
 
   const total = input.items.reduce(
     (a, i) => a + i.cantidad * i.precio_unitario,
@@ -847,19 +842,19 @@ export async function updateVentaManual(
 
   if (error) return { error: `No se pudo guardar: ${error.message}` };
 
-  if (afectaStock) {
-    // Descontamos el stock de la variante de los ítems nuevos
-    for (const it of input.items) {
-      if (it.product_id) {
-        await supabase.rpc("descontar_stock_variante", {
-          p_product_id: it.product_id,
-          p_talle: it.talle ?? "",
-          p_color: it.color ?? "",
-          p_cantidad: it.cantidad,
-        });
-      }
-    }
-  }
+  if (afectaStock)
+    await aplicarDiferencia(
+      supabase,
+      (previa.items ?? []) as OrderItem[],
+      input.items,
+      -1,
+      {
+        tipo: "venta",
+        ref: id,
+        detalle: "Venta editada",
+        usuario: user.email ?? "",
+      },
+    );
 
   // El estado de cobro se recalcula siempre desde los cobros reales: el
   // trigger de la base solo corre si cambió el total o el descuento, y una
@@ -898,22 +893,17 @@ export async function deleteVentaManual(id: string): Promise<ActionResult> {
     .eq("venta_id", id)
     .maybeSingle();
 
-  // Revertir stock: devolvemos lo vendido, salvo que la venta nunca lo tocara
-  if ((venta.afecta_stock ?? true) && venta.items) {
-    for (const it of venta.items as OrderItem[]) {
-      if (it.product_id) {
-        await supabase.rpc("sumar_stock_variante", {
-          p_product_id: it.product_id,
-          p_talle: it.talle ?? "",
-          p_color: it.color ?? "",
-          p_cantidad: it.cantidad,
-        });
-      }
-    }
-  }
-
   const { error } = await supabase.from("ventas").delete().eq("id", id);
   if (error) return { error: `No se pudo eliminar: ${error.message}` };
+
+  // Revertir stock: devolvemos lo vendido, salvo que la venta nunca lo tocara
+  if (venta.afecta_stock ?? true)
+    await aplicarDiferencia(supabase, (venta.items ?? []) as OrderItem[], [], -1, {
+      tipo: "venta",
+      ref: id,
+      detalle: "Venta eliminada",
+      usuario: user.email ?? "",
+    });
 
   if (orden) {
     // El FK deja venta_id en null solo; acá devolvemos el estado del Kanban.

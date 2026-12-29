@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { OrderItem } from "@/lib/types";
+import { descontarStock } from "@/lib/stock";
 
 /**
  * Pasa una orden de la web a "approved" y hace todo lo que eso implica:
@@ -49,14 +50,12 @@ export async function confirmarOrden(
 
   for (const item of items) {
     // 1) Descontar stock de la variante vendida
-    if (item.product_id) {
-      await supabase.rpc("descontar_stock_variante", {
-        p_product_id: item.product_id,
-        p_talle: item.talle ?? "",
-        p_color: item.color ?? "",
-        p_cantidad: item.cantidad,
-      });
-    }
+    await descontarStock(supabase, item, {
+      tipo: "orden_web",
+      ref: orderId,
+      detalle: refPedido,
+      usuario: datos.usuario,
+    });
 
     // 2) Crear la orden de producción (SIN volver a descontar stock: la
     //    venta ya lo hizo). Queda en "Pendiente" para fabricar.

@@ -145,8 +145,9 @@ function Tarjeta({
         )}
         {(orden.stock_pendiente ?? 0) > 0 && (
           <p className="mt-1 rounded-md bg-amber-100 px-2 py-1 text-xs font-medium text-amber-900">
-            ⚠ Sin stock: faltan {orden.stock_pendiente}. Reponé para pasarla a
-            producción.
+            {orden.pedido_referencia?.startsWith("WEB-")
+              ? "Pedido web: la prenda se toma del stock al pasarla a producción."
+              : `⚠ Sin stock: faltan ${orden.stock_pendiente}. Reponé para pasarla a producción.`}
           </p>
         )}
         {orden.fecha_estimada_entrega && (

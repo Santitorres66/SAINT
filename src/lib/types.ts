@@ -87,6 +87,30 @@ export interface StockCorreccion {
   created_at: string;
 }
 
+/**
+ * Un movimiento del libro de stock (`stock_movimientos`). Lo escribe un
+ * trigger de la base en cada cambio de stock de una variante, venga de donde
+ * venga: el stock de una variante es la suma de sus movimientos.
+ */
+export interface StockMovimiento {
+  id: string;
+  product_id: string;
+  producto: string;
+  talle: string;
+  color: string;
+  /** Positivo entra, negativo sale. */
+  cantidad: number;
+  /** Lo que se quiso sacar y no había (el stock no baja de 0). */
+  faltante: number;
+  stock_anterior: number;
+  stock_nuevo: number;
+  tipo: string;
+  ref_id: string | null;
+  detalle: string;
+  usuario: string;
+  created_at: string;
+}
+
 /** Corrección que manda el formulario: el stock real contado de una variante. */
 export type CorreccionInput = {
   talle: string;

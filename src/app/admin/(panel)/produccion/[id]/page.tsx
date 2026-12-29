@@ -93,8 +93,9 @@ export default async function DetalleOrdenPage({
           )}
           {(orden.stock_pendiente ?? 0) > 0 && (
             <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-medium text-amber-900">
-              ⚠ Sin stock: faltan {orden.stock_pendiente} — reponé la prenda
-              para pasarla a producción
+              {orden.pedido_referencia?.startsWith("WEB-")
+                ? `Pedido web: la prenda (${orden.stock_pendiente}) se toma del stock al pasarla a producción`
+                : `⚠ Sin stock: faltan ${orden.stock_pendiente} — reponé la prenda para pasarla a producción`}
             </span>
           )}
         </div>
