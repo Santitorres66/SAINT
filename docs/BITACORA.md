@@ -94,7 +94,6 @@ Scripts de una sola vez / diagnóstico (no son migraciones):
   no contada), Oversize Heavyweight Crudo XL (1) y Oversize Estándar Negro
   Washed M (1). Gorras: contar y corregir con la lista de
   `conciliacion-stock.sql`.
-- Publicar el libro de movimientos (el SQL ya se corrió el 2026-12-29).
 
 - Cargar credenciales de Talo en Vercel (probar primero con `TALO_SANDBOX=1`).
 - Caja recién estrenada (2026-11-09): registrar las cuotas ya pagadas de la
@@ -165,7 +164,7 @@ base** (la prueba en transacción con rollback fue bloqueada por permisos).
 `editar/[id]/page.tsx`, `ProduccionBoard.tsx`, `ProduccionTabla.tsx`,
 `produccion/[id]/page.tsx`.
 
-**SQL a correr:** `stock-movimientos.sql`, **antes** de publicar.
+**SQL a correr:** `stock-movimientos.sql` (corrido el 2026-12-29; publicado el mismo día).
 
 ### 2026-12-28 — Conciliación de stock: dónde están las diferencias
 
